@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <title>MOGAU: Missão Mamães</title>
+    <style>
+        body { margin: 0; display: flex; align-items: center; justify-content: center; height: 100vh; background: #f0f9ff; overflow: hidden; font-family: 'Arial', sans-serif; }
+        canvas { border: 8px solid #fff; background: #87CEEB; border-radius: 40px; box-shadow: 0 15px 60px rgba(0,0,0,0.2); cursor: pointer; }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+window.onload = function() {
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    canvas.width = 800; canvas.height = 450;
+
+    let audioCtx = null;
+    let gameRunning = false, countdown = 10, timerStarted = Date.now(), isGameOver = false;
+    let score = 0, gameSpeed = 3.5, pipes = [], particles = [], frameCount = 0;
+
+    const groundY = 370;
+    const mingau = { x: 140, y: groundY - 35, w: 50, h: 35, dy: 0, jump: -15, grounded: false, type: 'white', name: 'Mingau' };
+    const mo = { x: 280, y: groundY - 35, w: 50, h: 35, dy: 0, jump: -15, grounded: false, type: 'tuxedo', name: 'Mo' };
+
+    // EFEITO DE PULO "BIUP"
+    function playJumpSound() {
+        if (!audioCtx) return;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(300, audioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(800, audioCtx.currentTime + 0.1);
+        gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.1);
+    }
+
+    // MÚSICA LENTA, MAS FELIZ (ESCALA MAIOR)
+    function playHappySlowTheme() {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+
+        // Notas da escala de C Major (Dó, Ré, Mi, Sol, Lá)
+        const melody = [523.25, 587.33, 659.25, 783.99, 880.00, 783.99, 659.25, 523.25];
+        let index = 0;
+
+        function playNextNote() {
+            if (isGameOver) return;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            
+            osc.type = 'sine'; // Som de flauta/sininho doce
+            osc.frequency.setValueAtTime(melody[index], audioCtx.currentTime);
+            
+            gain.gain.setValueAtTime(0.04, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.5);
+            
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.6);
+            
+            index = (index + 1) % melody.length;
+            setTimeout(playNextNote, 450); // Velocidade média (nem rápida, nem lerda demais)
+        }
+        playNextNote();
+    }
+
+    function drawBubble(cat, text, color, offsetX) {
+        ctx.save();
+        ctx.font = "bold 13px Arial";
+        const lines = text.match(/.{1,22}(\s|$)/g) || [text];
+        const w = 170, h = lines.length * 18 + 25;
+        const x = cat.x + offsetX, y = cat.y - 105;
+        ctx.fillStyle = "white";
+        ctx.beginPath(); ctx.roundRect(x - w/2, y - h/2, w, h, 20); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(x, y + h/2); ctx.lineTo(x-10, y + h/2 + 15); ctx.lineTo(x+10, y + h/2); ctx.fill();
+        ctx.fillStyle = color; ctx.textAlign = "center";
+        lines.forEach((line, i) => ctx.fillText(line.trim(), x, y - h/2 + 20 + (i * 18)));
+        ctx.restore();
+    }
+
+    function drawCat(cat) {
+        ctx.save();
+        const bounce = Math.sin(frameCount * 0.2) * 3;
+        const swing = Math.sin(frameCount * 0.15);
+        ctx.translate(cat.x + cat.w/2, cat.y + cat.h/2 + (cat.grounded ? bounce : 0));
+        ctx.strokeStyle = (cat.type === 'white') ? '#fff' : '#333';
+        ctx.lineWidth = 5; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(-20, 10);
+        ctx.quadraticCurveTo(-45 + swing*15, -10 + swing*5, -30, -20); ctx.stroke();
+        ctx.fillStyle = (cat.type === 'white') ? '#fff' : '#333';
+        ctx.beginPath(); ctx.roundRect(-cat.w/2, -cat.h/2, cat.w, cat.h, 15); ctx.fill();
+        if (cat.type === 'tuxedo') {
+            ctx.fillStyle = "white";
+            ctx.beginPath(); ctx.roundRect(-5, -cat.h/2, 30, cat.h, [0, 15, 15, 0]); ctx.fill();
+        }
+        ctx.fillStyle = (cat.type === 'white') ? '#fff' : '#333';
+        const earAngle = swing * 0.1;
+        [ -15, 10 ].forEach(ox => {
+            ctx.save(); ctx.translate(ox, -15); ctx.rotate(earAngle);
+            ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(5, -15); ctx.lineTo(10, 0); ctx.fill();
+            ctx.restore();
+        });
+        if (cat.name === 'Mingau') {
+            ctx.strokeStyle = "black"; ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.moveTo(8, -5); ctx.lineTo(18, 0); ctx.moveTo(18, -5); ctx.lineTo(8, 0); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(-2, -5); ctx.lineTo(-12, 0); ctx.moveTo(-12, -5); ctx.lineTo(-2, 0); ctx.stroke();
+            if (frameCount % 60 < 30) { ctx.font = "18px Arial"; ctx.fillText("💢", -35, -30); }
+        } else {
+            ctx.fillStyle = "black";
+            ctx.beginPath(); ctx.arc(12, -2, 3, 0, 7); ctx.arc(-2, -2, 3, 0, 7); ctx.fill();
+            if (frameCount % 20 === 0) particles.push({x: cat.x + 20, y: cat.y, v: 2, txt: "❤️", op: 1});
+        }
+        ctx.restore();
+    }
+
+    function handleJump() {
+        if (!audioCtx) playHappySlowTheme(); 
+        playJumpSound();
+        if (isGameOver) { location.reload(); return; }
+        if (gameRunning) {
+            mingau.dy = mingau.jump; mingau.grounded = false;
+            mo.dy = mo.jump; mo.grounded = false;
+        }
+    }
+
+    function update() {
+        frameCount++;
+        if (!gameRunning) {
+            countdown = Math.max(0, 10 - Math.floor((Date.now() - timerStarted) / 1000));
+            if (countdown === 7) mingau.x = 230; else if(countdown < 7) mingau.x = 140;
+            if (Date.now() - timerStarted >= 10000) gameRunning = true;
+            return;
+        }
+        if (isGameOver) return;
+        [mingau, mo].forEach(c => {
+            c.dy += 0.45; c.y += c.dy;
+            if (c.y > groundY - 35) { c.y = groundY - 35; c.dy = 0; c.grounded = true; }
+        });
+        if (frameCount % 140 === 0) pipes.push({ x: 850, y: groundY - (40 + Math.random()*40), w: 50 });
+        pipes.forEach((p, i) => {
+            p.x -= gameSpeed;
+            [mingau, mo].forEach(c => {
+                if(c.x+18 < p.x+50 && c.x+32 > p.x && c.y+30 > p.y) isGameOver = true;
+            });
+            if(p.x < -60) { pipes.splice(i, 1); score += 10; }
+        });
+        particles.forEach((p, i) => { p.y -= p.v; p.op -= 0.02; if(p.op <= 0) particles.splice(i, 1); });
+        score++;
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, 800, 450);
+        let grad = ctx.createLinearGradient(0,0,0,450);
+        grad.addColorStop(0, '#87CEEB'); grad.addColorStop(1, '#E0F7FA');
+        ctx.fillStyle = grad; ctx.fillRect(0,0,800,450);
+        ctx.fillStyle = "#2ECC71"; ctx.fillRect(0, groundY, 800, 80);
+        ctx.fillStyle = "#27AE60"; ctx.fillRect(0, groundY, 800, 5);
+        pipes.forEach(p => {
+            ctx.fillStyle = "#E74C3C"; ctx.fillRect(p.x, p.y, p.w, 450-p.y);
+            ctx.strokeStyle = "white"; ctx.lineWidth = 3; ctx.strokeRect(p.x, p.y, p.w, 450-p.y);
+        });
+        particles.forEach(p => { ctx.save(); ctx.globalAlpha = p.op; ctx.fillText(p.txt, p.x, p.y); ctx.restore(); });
+        drawCat(mingau); drawCat(mo);
+        if (!gameRunning) {
+            if (countdown === 7) {
+                drawBubble(mingau, "SAI DA FRENTE, MO! IDIOTA!", "red", 25);
+            } else {
+                drawBubble(mingau, "VAMOS, MO! SALVAR AS MAMÃES", "blue", -20);
+                drawBubble(mo, "Oi, meu nome é Mo! E eu tenho duas mamães! ❤️", "#E91E63", 85);
+            }
+            ctx.fillStyle = "white"; ctx.font = "bold 55px Arial"; ctx.textAlign = "center";
+            ctx.fillText(countdown > 0 ? countdown : "GO!", 400, 70);
+        }
+        ctx.fillStyle = 'white'; ctx.font = 'bold 24px Arial'; ctx.textAlign = 'right';
+        ctx.fillText('PONTOS: ' + score, 780, 40);
+        if (isGameOver) {
+            ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(0,0,800,450);
+            ctx.fillStyle = 'white'; ctx.textAlign = "center"; ctx.fillText("PONTUOU " + score + "! CLIQUE PARA REPETIR", 400, 220);
+        }
+        requestAnimationFrame(draw); update();
+    }
+    window.addEventListener('keydown', e => { if(e.code === 'Space') handleJump(); });
+    canvas.addEventListener('mousedown', handleJump);
+    draw();
+}
+</script>
+</body>
+</html>
